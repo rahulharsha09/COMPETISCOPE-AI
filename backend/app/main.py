@@ -1,16 +1,20 @@
+import logging
+
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import select, desc
 from .database import Base, engine, get_db
 from .models import Competitor, IntelligenceEvent
-from .schemas import INDUSTRIES, CompetitorCreate, EventCreate, AnalysisRequest
+from .schemas import INDUSTRIES, CompetitorCreate, EventCreate, ManualEvidenceCreate, AnalysisRequest
 from .config import APP_NAME, FRONTEND_ORIGIN
 from .memory import retain_event, recall_events, reflect_events, MemoryUnavailable
 from .agent import analyze
 from .collector import collect_rss
 from .datasets_api import router as datasets_router
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title=APP_NAME, version="0.1.0")
@@ -54,29 +58,56 @@ def event_json(e):
             "event_type": e.event_type, "title": e.title, "summary": e.summary,
             "source_url": e.source_url, "source_name": e.source_name,
             "published_at": e.published_at, "collected_at": e.collected_at.isoformat(),
-            "is_sample": e.is_sample, "memory_status": e.memory_status}
+            "is_sample": e.is_sample,
+            "collection_method": "sample" if e.is_sample else getattr(e, "collection_method", "automatic"),
+            "memory_status": e.memory_status}
 
-@app.post("/api/events")
-def add_event(payload: EventCreate, db: Session = Depends(get_db)):
+def _create_event(payload: EventCreate, db: Session, collection_method: str,
+                  duplicate_conflict: bool = False):
     if payload.industry not in INDUSTRIES:
         raise HTTPException(400, "Unsupported industry")
     existing = db.scalar(select(IntelligenceEvent).where(IntelligenceEvent.source_url == payload.source_url))
     if existing:
+        if duplicate_conflict:
+            raise HTTPException(409, "An event with this source URL already exists")
         return event_json(existing)
     competitor = db.scalar(select(Competitor).where(
         Competitor.industry == payload.industry, Competitor.name == payload.competitor_name))
-    e = IntelligenceEvent(**payload.model_dump(), competitor_id=competitor.id if competitor else None)
+    e = IntelligenceEvent(**payload.model_dump(), competitor_id=competitor.id if competitor else None,
+                          collection_method=collection_method)
     db.add(e); db.commit(); db.refresh(e)
     try:
         retain_event(e)
         e.memory_status = "stored"
     except MemoryUnavailable as exc:
         e.memory_status = "not_configured"
-        e.summary = e.summary + f" [Memory not connected: {exc}]"
+        logger.warning("Hindsight storage unavailable for event id=%s", e.id, exc_info=True)
     except Exception:
         e.memory_status = "failed"
+        logger.exception("Hindsight storage failed for event id=%s", e.id)
     db.commit()
     return event_json(e)
+
+
+@app.post("/api/events")
+def add_event(payload: EventCreate, db: Session = Depends(get_db)):
+    return _create_event(payload, db, "sample" if payload.is_sample else "automatic")
+
+
+@app.post("/api/events/manual", status_code=201)
+def add_manual_event(payload: ManualEvidenceCreate, db: Session = Depends(get_db)):
+    event_payload = EventCreate(
+        industry=payload.industry,
+        competitor_name=payload.competitor_name,
+        event_type=payload.event_type,
+        title=payload.title,
+        source_url=payload.source_url,
+        source_name=payload.source_name,
+        published_at=payload.published_at.isoformat(),
+        summary=payload.summary,
+        is_sample=False,
+    )
+    return _create_event(event_payload, db, "manual", duplicate_conflict=True)
 
 @app.post("/api/collect/rss")
 def collect_rss_events(industry: str, competitor_name: str, db: Session = Depends(get_db)):
@@ -97,7 +128,7 @@ def collect_rss_events(industry: str, competitor_name: str, db: Session = Depend
             event_type="Public news", title=item["title"], summary=item["summary"],
             source_url=item["source_url"], source_name=item["source_name"],
             published_at=item["published_at"], is_sample=False)
-        created.append(add_event(payload, db))
+        created.append(_create_event(payload, db, "rss"))
     return {"scanned": len(items), "matched": len(created), "events": created}
 
 @app.post("/api/analyze")

@@ -25,6 +25,7 @@ class IntelligenceEvent(Base):
     source_url: Mapped[str] = mapped_column(String(1200))
     source_name: Mapped[str] = mapped_column(String(200), default="Public source")
     published_at: Mapped[str] = mapped_column(String(80), default="")
+    collection_method: Mapped[str] = mapped_column(String(40), default="automatic", server_default="automatic")
     collected_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_sample: Mapped[bool] = mapped_column(Boolean, default=False)
     memory_status: Mapped[str] = mapped_column(String(40), default="pending")
