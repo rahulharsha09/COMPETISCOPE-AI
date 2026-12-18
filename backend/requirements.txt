@@ -1,0 +1,16 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+python-dotenv==1.1.0
+pydantic==2.11.4
+sqlalchemy==2.0.41
+feedparser==6.0.11
+httpx==0.28.1
+beautifulsoup4==4.13.4
+hindsight-client
+groq==0.25.0
+python-multipart==0.0.20
+datasets>=3.0,<5
+kagglehub>=0.3,<1
+pandas>=2.2,<4
+pytest>=8,<10
+trio>=0.30,<1
